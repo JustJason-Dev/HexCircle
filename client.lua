@@ -50,7 +50,7 @@ end)
 local smokeHandles, smokeSeen = {}, {}
 local function stopSmoke(key)
  local h=smokeHandles[key]
- if h then StopParticleFxLooped(h,false); smokeHandles[key]=nil end
+ if h then StopParticleFxLooped(h.handle,false); smokeHandles[key]=nil end
 end
 local function drawSmoke(ped,place,d,center)
  if not d.smoke or (tonumber(d.smokeIntensity) or 0)<=0 then return end
@@ -60,18 +60,20 @@ local function drawSmoke(ped,place,d,center)
  local height=math.max(-Config.SmokeHeightLimit,math.min(Config.SmokeHeightLimit,tonumber(d.smokeHeight) or 0))
  local pos=center+vector3(0.0,0.0,height)
  local scale=math.max(0.05,Config.SmokeMaxScale*amount)
- local h=smokeHandles[key]
- if h and not DoesParticleFxLoopedExist(h) then smokeHandles[key]=nil; h=nil end
+ local state=smokeHandles[key]
+ local h=state and state.handle
+ if h and not DoesParticleFxLoopedExist(h) then smokeHandles[key]=nil; h=nil; state=nil end
  if not h then
   if not HasNamedPtfxAssetLoaded(Config.SmokeAsset) then RequestNamedPtfxAsset(Config.SmokeAsset); return end
   UseParticleFxAsset(Config.SmokeAsset)
   h=StartParticleFxLoopedAtCoord(Config.SmokeEffect,pos.x,pos.y,pos.z,0.0,0.0,0.0,scale,false,false,false,false)
   if not h or h==0 then return end
-  smokeHandles[key]=h
+  state={handle=h}; smokeHandles[key]=state
  end
  SetParticleFxLoopedOffsets(h,pos.x,pos.y,pos.z,0.0,0.0,0.0)
- SetParticleFxLoopedScale(h,scale)
- SetParticleFxLoopedAlpha(h,Config.SmokeMaxAlpha*amount)
+ if state.scale~=scale then SetParticleFxLoopedScale(h,scale); state.scale=scale end
+ local alpha=Config.SmokeMaxAlpha*amount
+ if state.alpha~=alpha then SetParticleFxLoopedAlpha(h,alpha); state.alpha=alpha end
 end
 -- Cache normalized tube rings per design and quality; width/depth applied at draw time.
 local tubeCache={}
@@ -125,6 +127,8 @@ local function drawTube(d,design,center,u,v,scale,width,color,alpha,ped)
  local mesh=tubeMesh(d.sigil,design,sides)
  local normal=vector3(u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x)
  local radius=width/2; local depth=radius*math.max(10,math.min(300,tonumber(d.depth) or 100))/100
+ local shades={}
+ for j=1,sides do local shade=0.70+0.30*math.sin((j-0.5)*2*math.pi/sides); shades[j]={math.floor(color[1]*shade),math.floor(color[2]*shade),math.floor(color[3]*shade)} end
  local function tri(a,b,c,r,g,bl)
   DrawPoly(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z,r,g,bl,alpha)
  end
@@ -137,8 +141,7 @@ local function drawTube(d,design,center,u,v,scale,width,color,alpha,ped)
    local a,b=rings[i],rings[i%#rings+1]
    for j=1,sides do
     local k=j%sides+1
-    local shade=0.70+0.30*math.sin((j-0.5)*2*math.pi/sides)
-    local r,g,bl=math.floor(color[1]*shade),math.floor(color[2]*shade),math.floor(color[3]*shade)
+    local rgb=shades[j]; local r,g,bl=rgb[1],rgb[2],rgb[3]
     tri(a[j],b[j],a[k],r,g,bl); tri(a[k],b[j],b[k],r,g,bl)
    end
   end
@@ -146,6 +149,78 @@ local function drawTube(d,design,center,u,v,scale,width,color,alpha,ped)
  return true
 end
 
+local flatCache={}
+local function flatMesh(id,design)
+ local steps=math.max(4,math.min(32,math.floor(Config.RoundSegments or 16)))
+ local key=id..':'..steps
+ if flatCache[key] then return flatCache[key] end
+ -- Rounded stroke joins and caps. Only fill the outside wedge at a bend,
+ -- avoiding full overlapping discs at every vertex.
+ local mesh={}
+
+ local function point(x,y) return {x,y,0,0} end
+ local function offset(p,x,y) return {p[1],p[2],x,y} end
+ local function tri(a,b,c) mesh[#mesh+1]={a,b,c} end
+ local function arc(c,angle,sweep)
+  local n=math.max(1,math.ceil(math.abs(sweep)/(2*math.pi)*steps))
+  local prev=offset(c,math.cos(angle),math.sin(angle))
+  for j=1,n do
+   local t=angle+sweep*j/n
+   local nextp=offset(c,math.cos(t),math.sin(t))
+   tri(c,prev,nextp); prev=nextp
+  end
+ end
+ for _,path in ipairs(design.paths) do
+  local pts={}
+  for _,q in ipairs(path) do
+   local last=pts[#pts]
+   if not last or math.abs(q[1]-last[1])+math.abs(q[2]-last[2])>0.000001 then pts[#pts+1]=q end
+  end
+  local n=#pts
+  if n>=2 then
+   local closed=math.abs(pts[1][1]-pts[n][1])+math.abs(pts[1][2]-pts[n][2])<0.000001
+   if closed then n=n-1 end
+   local count=closed and n or n-1
+   local angles={}
+   for i=1,count do
+    local a,b=pts[i],pts[i%n+1]
+    local angle=math.atan(b[2]-a[2],b[1]-a[1]); angles[i]=angle
+    local ox,oy=-math.sin(angle),math.cos(angle)
+    local first,last=point(a[1],a[2]),point(b[1],b[2])
+    local fp,fm,lp,lm=offset(first,ox,oy),offset(first,-ox,-oy),offset(last,ox,oy),offset(last,-ox,-oy)
+    tri(fp,fm,lp); tri(fm,lm,lp)
+   end
+   for i=closed and 1 or 2,closed and n or n-1 do
+    local incoming=angles[(i-2)%count+1]; local outgoing=angles[i]
+    local turn=(outgoing-incoming+math.pi)%(2*math.pi)-math.pi
+    if math.abs(turn)>0.00001 then
+     arc(point(pts[i][1],pts[i][2]),incoming+(turn>0 and -math.pi/2 or math.pi/2),turn)
+    end
+   end
+   if not closed then
+    arc(point(pts[1][1],pts[1][2]),angles[1]+math.pi/2,math.pi)
+    arc(point(pts[n][1],pts[n][2]),angles[count]-math.pi/2,math.pi)
+   end
+  end
+ end
+ flatCache[key]=mesh
+ return mesh
+end
+local glowDirections={}
+for j=0,32 do local a=j*2*math.pi/32; glowDirections[j]={math.cos(a),math.sin(a)} end
+-- Stable model-relative halo anchor, independent of animated head bones.
+local haloModelHeights={}
+local function haloAnchor(ped)
+ local model=GetEntityModel(ped)
+ local height=haloModelHeights[model]
+ if not height then
+  local _,upper=GetModelDimensions(model)
+  height=math.max(0.0,upper.z-0.15)
+  haloModelHeights[model]=height
+ end
+ local pos=GetEntityCoords(ped)
+ return vector3(pos.x,pos.y,pos.z+height)
+end
 local function draw(ped,place,d)
  local p=Config.Placements[place]; local design=designs[d.sigil]; local color=Config.Colors[d.color]; if not p or not design or not color then return end
  local a=d.adjust or {0,0,0}; local o={p.offset[1]+a[1],p.offset[2]+a[2],p.offset[3]+a[3]}
@@ -157,8 +232,12 @@ local function draw(ped,place,d)
   v=vector3(-math.sin(h),math.cos(h),0.0)
   center=vector3(pos.x,pos.y,groundZ(ped,pos))+vector3(o[1],o[2],o[3])
  else
-  if GetPedBoneIndex(ped,p.bone)==-1 then return end
-  center=GetPedBoneCoords(ped,p.bone,0.0,0.0,0.0)+vector3(o[1],o[2],o[3])
+  if p.halo then
+   center=haloAnchor(ped)+vector3(o[1],o[2],o[3])
+  else
+   if GetPedBoneIndex(ped,p.bone)==-1 then return end
+   center=GetPedBoneCoords(ped,p.bone,0.0,0.0,0.0)+vector3(o[1],o[2],o[3])
+  end
   local h=math.rad(GetEntityHeading(ped)); u=vector3(math.cos(h),math.sin(h),0.0); v=vector3(-math.sin(h),math.cos(h),0.0)
  end
  drawSmoke(ped,place,d,center)
@@ -184,6 +263,8 @@ local function draw(ped,place,d)
   local origin=center-n*0.002
   -- Concentric non-overlapping bands approximate a radial falloff.
   local bands,segments=10,32
+  local directions={}
+  for j=0,segments do local q=glowDirections[j]; directions[j]=u*q[1]+v*q[2] end
   for band=1,bands do
    local inner=glowRadius*(band-1)/bands
    local outer=glowRadius*band/bands
@@ -194,8 +275,7 @@ local function draw(ped,place,d)
      DrawPoly(c.x,c.y,c.z,b.x,b.y,b.z,a.x,a.y,a.z,color[1],color[2],color[3],ga)
     end
     for j=0,segments-1 do
-     local a,b=j*2*math.pi/segments,(j+1)*2*math.pi/segments
-     local va,vb=u*math.cos(a)+v*math.sin(a),u*math.cos(b)+v*math.sin(b)
+     local va,vb=directions[j],directions[j+1]
      local ia,ib,oa,ob=origin+va*inner,origin+vb*inner,origin+va*outer,origin+vb*outer
      glowTri(ia,oa,ob)
      if band>1 then glowTri(ia,ob,ib) end
@@ -234,52 +314,15 @@ local function draw(ped,place,d)
   DrawPoly(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z,color[1],color[2],color[3],alpha)
   DrawPoly(c.x,c.y,c.z,b.x,b.y,b.z,a.x,a.y,a.z,color[1],color[2],color[3],alpha)
  end
- -- Rounded stroke joins and caps. Only fill the outside wedge at a bend,
- -- avoiding full overlapping discs at every vertex.
  local radius=width/2
- local steps=math.max(4,math.min(32,math.floor(Config.RoundSegments or 16)))
- local function point(x,y) return center+u*(x*scale)+v*(y*scale) end
- local function arc(c,angle,sweep)
-  local n=math.max(1,math.ceil(math.abs(sweep)/(2*math.pi)*steps))
-  local prev=c+(u*math.cos(angle)+v*math.sin(angle))*radius
-  for j=1,n do
-   local t=angle+sweep*j/n
-   local nextp=c+(u*math.cos(t)+v*math.sin(t))*radius
-   tri(c,prev,nextp); prev=nextp
-  end
+ local mesh=flatMesh(d.sigil,design)
+ local world={}
+ local function transform(q)
+  local p=world[q]
+  if not p then p=center+u*(q[1]*scale+q[3]*radius)+v*(q[2]*scale+q[4]*radius); world[q]=p end
+  return p
  end
- for _,path in ipairs(design.paths) do
-  local pts={}
-  for _,q in ipairs(path) do
-   local last=pts[#pts]
-   if not last or math.abs(q[1]-last[1])+math.abs(q[2]-last[2])>0.000001 then pts[#pts+1]=q end
-  end
-  local n=#pts
-  if n>=2 then
-   local closed=math.abs(pts[1][1]-pts[n][1])+math.abs(pts[1][2]-pts[n][2])<0.000001
-   if closed then n=n-1 end
-   local count=closed and n or n-1
-   local angles={}
-   for i=1,count do
-    local a,b=pts[i],pts[i%n+1]
-    local angle=math.atan(b[2]-a[2],b[1]-a[1]); angles[i]=angle
-    local offset=(u*(-math.sin(angle))+v*math.cos(angle))*radius
-    local first,last=point(a[1],a[2]),point(b[1],b[2])
-    tri(first+offset,first-offset,last+offset); tri(first-offset,last-offset,last+offset)
-   end
-   for i=closed and 1 or 2,closed and n or n-1 do
-    local incoming=angles[(i-2)%count+1]; local outgoing=angles[i]
-    local turn=(outgoing-incoming+math.pi)%(2*math.pi)-math.pi
-    if math.abs(turn)>0.00001 then
-     arc(point(pts[i][1],pts[i][2]),incoming+(turn>0 and -math.pi/2 or math.pi/2),turn)
-    end
-   end
-   if not closed then
-    arc(point(pts[1][1],pts[1][2]),angles[1]+math.pi/2,math.pi)
-    arc(point(pts[n][1],pts[n][2]),angles[count]-math.pi/2,math.pi)
-   end
-  end
- end
+ for _,t in ipairs(mesh) do tri(transform(t[1]),transform(t[2]),transform(t[3])) end
 end
 CreateThread(function() while true do smokeSeen={}; if #nearby==0 and not preview then for key in pairs(smokeHandles) do stopSmoke(key) end; Wait(200) else for _,entry in ipairs(nearby) do if DoesEntityExist(entry.ped) then for place,d in pairs(entry.m) do if not (preview and entry.ped==PlayerPedId() and preview.place==place) then draw(entry.ped,place,d) end end end end; if preview then draw(PlayerPedId(),preview.place,preview) end; for key in pairs(smokeHandles) do if not smokeSeen[key] then stopSmoke(key) end end; Wait(0) end end end)
 AddEventHandler('onResourceStop',function(r) if r==GetCurrentResourceName() then SetNuiFocus(false,false); for key in pairs(smokeHandles) do stopSmoke(key) end; RemoveNamedPtfxAsset(Config.SmokeAsset) end end)

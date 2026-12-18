@@ -1,7 +1,6 @@
 fx_version 'cerulean'
 game 'gta5'
-author 'JustJason Designs'
-description 'A standalone magical sigil system featuring 50 customizable 2D and 3D sigils, dynamic lighting, smoke, fireflies, and advanced positioning controls with a dark tie-dye interface.'
+author 'JustJason-Dev'
 shared_script 'config.lua'
 client_script 'client.lua'
 server_script 'server.lua'

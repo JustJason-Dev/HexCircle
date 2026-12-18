@@ -77,3 +77,7 @@ Smoke uses the native core / exp_grd_bzgas_smoke particle. Fireflies and central
 ## Support and maintenance
 
 When updating, replace the complete resource folder and restart hex-circle. Back up customized config.lua settings before replacing files.
+
+### Rendering optimization
+
+This build caches flat stroke geometry and glow directions, reuses tube shading calculations, and avoids redundant smoke scale and opacity updates. Polygon counts, settings and rendering distances are unchanged. The optimization build has passed static syntax checks; in-game performance and visual regression testing remain pending.
